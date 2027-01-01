@@ -1,0 +1,155 @@
+name: Organize Java Solutions
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["LeetCode Auto Sync"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: organize-java-solutions
+  cancel-in-progress: false
+
+jobs:
+  organize:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: main
+
+      - name: Organize solutions by topic
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import shutil
+          import urllib.request
+          from pathlib import Path
+
+          topics = {
+              "Linked List": "Linked-List",
+              "Tree": "Trees",
+              "Graph": "Graphs",
+              "Dynamic Programming": "Dynamic-Programming",
+              "Backtracking": "Backtracking",
+              "Sliding Window": "Sliding-Window",
+              "Binary Search": "Binary-Search",
+              "Stack": "Stack",
+              "Queue": "Queue",
+              "Heap (Priority Queue)": "Heaps",
+              "Greedy": "Greedy",
+              "Two Pointers": "Two-Pointers",
+              "Sorting": "Sorting",
+              "Array": "Arrays",
+              "String": "Strings",
+              "Hash Table": "Hashing",
+              "Math": "Math"
+          }
+
+          fallback = {
+              "two-sum": "Arrays",
+              "add-two-numbers": "Linked-List",
+              "3sum": "Two-Pointers",
+              "valid-parentheses": "Stack",
+              "remove-element": "Two-Pointers",
+              "find-first-and-last-position-of-element-in-sorted-array": "Binary-Search",
+              "rotate-image": "Arrays",
+              "maximum-subarray": "Dynamic-Programming",
+              "spiral-matrix": "Arrays"
+          }
+
+          output = Path("topics")
+          marker = output / ".generated"
+          cache_file = output / ".topic-cache.json"
+
+          if output.exists() and not marker.is_file():
+              raise SystemExit("topics folder already exists; stopping to protect existing files.")
+
+          cache = json.loads(cache_file.read_text()) if cache_file.exists() else {}
+
+          def get_topic(slug):
+              if slug in cache:
+                  return cache[slug]
+
+              query = {
+                  "query": "query($slug: String!) { question(titleSlug: $slug) { topicTags { name } } }",
+                  "variables": {"slug": slug}
+              }
+
+              request = urllib.request.Request(
+                  "https://leetcode.com/graphql/",
+                  data=json.dumps(query).encode(),
+                  headers={
+                      "Content-Type": "application/json",
+                      "User-Agent": "DSA-Topic-Organizer",
+                      "Referer": "https://leetcode.com/"
+                  }
+              )
+
+              try:
+                  with urllib.request.urlopen(request, timeout=10) as response:
+                      data = json.load(response)
+
+                  tags = [
+                      tag["name"]
+                      for tag in data["data"]["question"]["topicTags"]
+                  ]
+
+                  topic = next(
+                      (folder for tag, folder in topics.items() if tag in tags),
+                      fallback.get(slug, "Other")
+                  )
+
+                  cache[slug] = topic
+                  return topic
+
+              except Exception:
+                  return fallback.get(slug, "Uncategorized")
+
+          if output.exists():
+              shutil.rmtree(output)
+
+          output.mkdir()
+          marker.write_text("Automatically generated. Do not edit manually.\n")
+
+          for problem in sorted(Path("solutions").iterdir()):
+              if not problem.is_dir():
+                  continue
+
+              match = re.fullmatch(r"\d+-(.+)", problem.name)
+              if not match:
+                  continue
+
+              java_files = list(problem.rglob("*.java"))
+              if not java_files:
+                  continue
+
+              topic = get_topic(match.group(1))
+
+              for file in java_files:
+                  destination = output / topic / problem.name / file.relative_to(problem)
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(file, destination)
+
+              print(f"{problem.name}: {topic}")
+
+          cache_file.write_text(json.dumps(cache, indent=2, sort_keys=True))
+          PY
+
+      - name: Save organized solutions
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- topics
+          if ! git diff --cached --quiet; then
+            git commit -m "Organize Java solutions by DSA topic"
+            git push origin main
+          fi
